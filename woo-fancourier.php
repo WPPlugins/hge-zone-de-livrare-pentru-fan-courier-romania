@@ -3,7 +3,7 @@
  * Plugin Name: HgE: Shipping Zones for FAN Courier Romania
  * Plugin URI: https://github.com/strictly4U/Zone-de-livrare-pentru-Fan-Courier-Romania.git
  * Description: WooCommerce shipping zones integration for FAN Courier Romania (Standard service). Manual AWB generation, PDF label display for orders, and AWB generation history.
- * Version: 1.0.2
+ * Version: 1.0.3
  * Requires at least: 5.0
  * Requires PHP: 8.1
  * Requires Plugins: woocommerce
@@ -16,7 +16,7 @@
 if (!defined('ABSPATH')) exit;
 
 define('HGEZLPFCR_PLUGIN_FILE', __FILE__);
-define('HGEZLPFCR_PLUGIN_VER', '1.0.2');
+define('HGEZLPFCR_PLUGIN_VER', '1.0.3');
 define('HGEZLPFCR_OPTION_GROUP', 'hgezlpfcr_settings');
 
 // HGEZLPFCR_LOG_ENABLED will be defined dynamically based on 'hgezlpfcr_debug' setting
@@ -171,12 +171,8 @@ add_action('admin_init', function () {
 });
 
 add_action('plugins_loaded', function () {
-    // Load plugin translations
-    load_plugin_textdomain(
-        'hge-zone-de-livrare-pentru-fan-courier-romania',
-        false,
-        dirname(plugin_basename(HGEZLPFCR_PLUGIN_FILE)) . '/languages'
-    );
+    // WordPress automatically loads plugin translations from WordPress.org since WP 4.6
+    // No need to call load_plugin_textdomain() manually
 
     if (!class_exists('WooCommerce')) {
         // Show admin notice if WooCommerce is not active
