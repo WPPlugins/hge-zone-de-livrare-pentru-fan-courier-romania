@@ -2,12 +2,90 @@
 if (!defined('ABSPATH')) exit;
 
 class HGEZLPFCR_Admin_Order {
-    const META_AWB      = '_fc_awb_number';
-    const META_STAT     = '_fc_awb_status';
-    const META_LOCK     = '_fc_awb_lock'; // idempotency lock
-    const META_HISTORY  = '_fc_awb_history'; // AWB action history
-    const META_AWB_DATE = '_fc_awb_generation_date'; // AWB generation date
+    // New standardized meta keys (as of v2.0.9)
+    const META_AWB      = '_hgezlpfcr_awb_number';
+    const META_STAT     = '_hgezlpfcr_awb_status';
+    const META_LOCK     = '_hgezlpfcr_awb_lock'; // idempotency lock
+    const META_HISTORY  = '_hgezlpfcr_awb_history'; // AWB action history
+    const META_AWB_DATE = '_hgezlpfcr_awb_generation_date'; // AWB generation date
     const LOCK_TTL      = 300; // 5 min
+
+    // Transient keys for locks and cache
+    const TRANSIENT_LOCK_PREFIX  = 'hgezlpfcr_awb_lock_';  // New standardized prefix
+    const TRANSIENT_CACHE_PREFIX = 'hgezlpfcr_awb_cache_'; // For AWB existence cache
+    const LEGACY_LOCK_PREFIX     = 'fc_awb_lock_';         // Legacy for cleanup
+
+    // Legacy meta keys (for backward compatibility with existing orders)
+    const LEGACY_META_AWB      = '_fc_awb_number';
+    const LEGACY_META_STAT     = '_fc_awb_status';
+    const LEGACY_META_LOCK     = '_fc_awb_lock';
+    const LEGACY_META_HISTORY  = '_fc_awb_history';
+    const LEGACY_META_AWB_DATE = '_fc_awb_generation_date';
+
+    /**
+     * Get AWB number from order (checks both new and legacy meta keys)
+     *
+     * @param WC_Order $order The order object
+     * @return string AWB number or empty string
+     */
+    public static function get_awb_number($order) {
+        // Try new key first
+        $awb = $order->get_meta(self::META_AWB);
+        if (!empty($awb)) {
+            return $awb;
+        }
+        // Fallback to legacy key
+        return $order->get_meta(self::LEGACY_META_AWB) ?: '';
+    }
+
+    /**
+     * Get AWB status from order (checks both new and legacy meta keys)
+     *
+     * @param WC_Order $order The order object
+     * @return string AWB status or empty string
+     */
+    public static function get_awb_status($order) {
+        // Try new key first
+        $status = $order->get_meta(self::META_STAT);
+        if (!empty($status)) {
+            return $status;
+        }
+        // Fallback to legacy key
+        return $order->get_meta(self::LEGACY_META_STAT) ?: '';
+    }
+
+    /**
+     * Get AWB history from order (checks both new and legacy meta keys)
+     *
+     * @param WC_Order $order The order object
+     * @return array AWB history array or empty array
+     */
+    public static function get_awb_history($order) {
+        // Try new key first
+        $history = $order->get_meta(self::META_HISTORY);
+        if (!empty($history) && is_array($history)) {
+            return $history;
+        }
+        // Fallback to legacy key
+        $legacy = $order->get_meta(self::LEGACY_META_HISTORY);
+        return (is_array($legacy) && !empty($legacy)) ? $legacy : [];
+    }
+
+    /**
+     * Get AWB generation date from order (checks both new and legacy meta keys)
+     *
+     * @param WC_Order $order The order object
+     * @return string AWB generation date or empty string
+     */
+    public static function get_awb_date($order) {
+        // Try new key first
+        $date = $order->get_meta(self::META_AWB_DATE);
+        if (!empty($date)) {
+            return $date;
+        }
+        // Fallback to legacy key
+        return $order->get_meta(self::LEGACY_META_AWB_DATE) ?: '';
+    }
     
     /**
      * Get current date adjusted for FanCourier server timezone (+3 hours)
@@ -106,8 +184,8 @@ class HGEZLPFCR_Admin_Order {
 
     public static function render_box($post) {
         $order = wc_get_order($post->ID);
-        $awb   = $order->get_meta(self::META_AWB);
-        $stat  = $order->get_meta(self::META_STAT);
+        $awb   = self::get_awb_number($order);
+        $stat  = self::get_awb_status($order);
         $order_status = $order->get_status();
 
         // Check if AWB generation is allowed for this status
@@ -151,11 +229,12 @@ class HGEZLPFCR_Admin_Order {
         
         $order = wc_get_order($post->ID);
         if (!$order) return;
-        
-        $awb = $order->get_meta(self::META_AWB);
-        $status = $order->get_meta(self::META_STAT);
+
+        // Use helper functions to check both new and legacy meta keys
+        $awb = self::get_awb_number($order);
+        $status = self::get_awb_status($order);
         $order_status = $order->get_status();
-        
+
         // Debug: Log metabox render data
         if ($awb) {
             self::debug_awb_data($post->ID, 'Metabox render - AWB exists');
@@ -182,8 +261,8 @@ class HGEZLPFCR_Admin_Order {
                         // Re-fetch fresh data after force delete
                         self::clear_order_caches($post->ID);
                         $order = wc_get_order($post->ID);
-                        $awb = $order->get_meta(self::META_AWB);
-                        $status = $order->get_meta(self::META_STAT);
+                        $awb = self::get_awb_number($order);
+                        $status = self::get_awb_status($order);
                     }
                     break;
                 }
@@ -318,8 +397,9 @@ class HGEZLPFCR_Admin_Order {
         $order = wc_get_order($post->ID);
         if (!$order) return;
 
-        $history = $order->get_meta(self::META_HISTORY);
-        if (!$history || !is_array($history)) {
+        // Use helper function to check both new and legacy meta keys
+        $history = self::get_awb_history($order);
+        if (empty($history)) {
             echo '<p><em>Nu există istoric pentru această comandă.</em></p>';
             return;
         }
@@ -421,13 +501,14 @@ class HGEZLPFCR_Admin_Order {
         
         $order = wc_get_order($post_id);
         if (!$order) return;
-        
-        $awb = $order->get_meta(self::META_AWB);
-        $status = $order->get_meta(self::META_STAT);
+
+        // Use helper functions to check both new and legacy meta keys
+        $awb = self::get_awb_number($order);
+        $status = self::get_awb_status($order);
         $order_status = $order->get_status();
-        
+
         // Check if AWB was deleted from FanCourier before attempting to restore from history
-        $history = $order->get_meta(self::META_HISTORY);
+        $history = self::get_awb_history($order);
         $awb_was_deleted = false;
         
         if (is_array($history) && !empty($history)) {
@@ -507,13 +588,14 @@ class HGEZLPFCR_Admin_Order {
             $order = wc_get_order($order);
         }
         if (!$order) return;
-        
-        $awb = $order->get_meta(self::META_AWB);
-        $status = $order->get_meta(self::META_STAT);
+
+        // Use helper functions to check both new and legacy meta keys
+        $awb = self::get_awb_number($order);
+        $status = self::get_awb_status($order);
         $order_status = $order->get_status();
-        
+
         // Check if AWB was deleted from FanCourier before attempting to restore from history
-        $history = $order->get_meta(self::META_HISTORY);
+        $history = self::get_awb_history($order);
         $awb_was_deleted = false;
         
         if (is_array($history) && !empty($history)) {
@@ -634,7 +716,8 @@ class HGEZLPFCR_Admin_Order {
                 continue;
             }
 
-            if ($order->get_meta(self::META_AWB)) {
+            // Use helper function to check both new and legacy meta keys
+            if (self::get_awb_number($order)) {
                 continue; // Already has AWB
             }
 
@@ -751,8 +834,8 @@ class HGEZLPFCR_Admin_Order {
         // Check if auto AWB should be generated for this order status using new system
         if (!HGEZLPFCR_Settings::should_auto_generate_awb($order->get_status())) return;
 
-        // Skip if AWB already exists
-        if ($order->get_meta(self::META_AWB)) return;
+        // Skip if AWB already exists (check both new and legacy meta keys)
+        if (self::get_awb_number($order)) return;
 
         // Log automatic generation attempt
         self::log_awb_action($order_id, 'Generare AWB Automată', 'Declanșată la schimbarea status-ului în: ' . $order->get_status());
@@ -762,7 +845,7 @@ class HGEZLPFCR_Admin_Order {
             as_enqueue_async_action('hgezlpfcr_generate_awb_async', [$order_id], 'woo-fancourier');
         } else {
             // Delay execution to not interfere with status change process
-            wp_schedule_single_event(time() + 5, 'fc_delayed_awb_generation', [$order_id]);
+            wp_schedule_single_event(time() + 5, 'hgezlpfcr_delayed_awb_generation', [$order_id]);
         }
     }
 
@@ -865,9 +948,10 @@ class HGEZLPFCR_Admin_Order {
             }
         }
         
-        // If already has AWB and it wasn't deleted, skip
-        if ($order->get_meta(self::META_AWB) && !$awb_was_deleted) {
-            HGEZLPFCR_Logger::log('AWB already exists, skipping', ['order_id' => $order_id, 'awb' => $order->get_meta(self::META_AWB)]);
+        // If already has AWB and it wasn't deleted, skip (check both new and legacy meta keys)
+        $existing_awb = self::get_awb_number($order);
+        if ($existing_awb && !$awb_was_deleted) {
+            HGEZLPFCR_Logger::log('AWB already exists, skipping', ['order_id' => $order_id, 'awb' => $existing_awb]);
             if ($redirect) self::admin_notice('AWB deja existent.', 'warning', $order_id);
             return true; // AWB already exists
         }
@@ -882,7 +966,7 @@ class HGEZLPFCR_Admin_Order {
         }
 
         // Acquire lock (transient per order)
-        $lock_key = 'fc_awb_lock_' . $order_id;
+        $lock_key = self::TRANSIENT_LOCK_PREFIX . $order_id;
         $token = wp_generate_password(12, false);
         if (!self::acquire_lock($lock_key, $token)) {
             HGEZLPFCR_Logger::log('Could not acquire lock', ['order_id' => $order_id, 'lock_key' => $lock_key]);
@@ -1442,18 +1526,19 @@ class HGEZLPFCR_Admin_Order {
             self::admin_notice('Comandă invalidă.', 'error', $order_id);
             return;
         }
-        
-        $awb = $order->get_meta(self::META_AWB);
+
+        // Use helper function for legacy meta key compatibility
+        $awb = self::get_awb_number($order);
         if (!$awb) {
             // Log the failed download attempt
             self::log_awb_action($order_id, 'Eroare Descărcare PDF', 'AWB inexistent pentru descărcare');
             self::admin_notice('AWB inexistent pentru această comandă.', 'error', $order_id);
             return;
         }
-        
+
         // Log the download attempt
         self::log_awb_action($order_id, 'Descărcare PDF AWB', 'Încercare descărcare PDF pentru AWB: ' . $awb);
-        
+
         try {
             $api = new HGEZLPFCR_API_Client();
             $res = $api->get_awb_pdf($awb);
@@ -1556,8 +1641,9 @@ class HGEZLPFCR_Admin_Order {
 
         $order = wc_get_order($order_id);
         if ($order) {
-            $awb = $order->get_meta(self::META_AWB);
-            $generation_date = $order->get_meta(self::META_AWB_DATE) ?: gmdate('Y-m-d');
+            // Use helper functions for legacy meta key compatibility
+            $awb = self::get_awb_number($order);
+            $generation_date = self::get_awb_date($order) ?: gmdate('Y-m-d');
             $generation_date = self::adjust_date_for_fancourier($generation_date);
 
             // Pas 1: User solicită verificarea (apare cu numele real al user-ului)
@@ -1618,11 +1704,12 @@ class HGEZLPFCR_Admin_Order {
             return;
         }
 
-        $awb = $order->get_meta(self::META_AWB);
+        // Use helper functions for legacy meta key compatibility
+        $awb = self::get_awb_number($order);
         if (!$awb) { if ($redirect) self::admin_notice('Fără AWB.', 'warning', $order_id); return; }
 
         // Get AWB generation date
-        $generation_date = $order->get_meta(self::META_AWB_DATE);
+        $generation_date = self::get_awb_date($order);
         if (!$generation_date) {
             // Fallback: try to get date from history if not stored in meta
             $awb_data = self::get_awb_from_history($order);
@@ -1790,8 +1877,9 @@ class HGEZLPFCR_Admin_Order {
             HGEZLPFCR_Logger::error('Invalid order for AWB deletion', ['order_id' => $order_id]);
             return false;
         }
-        
-        $awb = $order->get_meta(self::META_AWB);
+
+        // Use helper function to check both new and legacy meta keys
+        $awb = self::get_awb_number($order);
         if (!$awb) {
             HGEZLPFCR_Logger::log('No AWB to delete from order', ['order_id' => $order_id]);
             return true; // No AWB exists, consider it success
@@ -2008,13 +2096,13 @@ class HGEZLPFCR_Admin_Order {
             'db_results' => $meta_results
         ]);
         
-        // Test WooCommerce order object
+        // Test WooCommerce order object using helper functions (checks both new and legacy keys)
         clean_post_cache($order_id);
         $order = wc_get_order($order_id);
         if ($order) {
-            $awb_meta = $order->get_meta(self::META_AWB);
-            $stat_meta = $order->get_meta(self::META_STAT);
-            
+            $awb_meta = self::get_awb_number($order);
+            $stat_meta = self::get_awb_status($order);
+
             HGEZLPFCR_Logger::log("DEBUG - WooCommerce object results", [
                 'order_id' => $order_id,
                 'awb_meta' => $awb_meta,
@@ -2178,9 +2266,10 @@ class HGEZLPFCR_Admin_Order {
             }
         }
         
-        // Check if AWB already exists and it wasn't deleted
-        if ($order->get_meta(self::META_AWB) && !$awb_was_deleted) {
-            HGEZLPFCR_Logger::log('AWB already exists', ['order_id' => $order_id, 'awb' => $order->get_meta(self::META_AWB)]);
+        // Check if AWB already exists and it wasn't deleted (check both new and legacy meta keys)
+        $existing_awb = self::get_awb_number($order);
+        if ($existing_awb && !$awb_was_deleted) {
+            HGEZLPFCR_Logger::log('AWB already exists', ['order_id' => $order_id, 'awb' => $existing_awb]);
             wp_send_json_error('AWB deja existent pentru această comandă.');
         }
         
@@ -2245,11 +2334,11 @@ class HGEZLPFCR_Admin_Order {
                 wp_send_json_error($e->getMessage());
             }
             
-            // Get updated order data
+            // Get updated order data using helper functions for legacy compatibility
             $order = wc_get_order($order_id);
-            $awb = $order->get_meta(self::META_AWB);
-            $status = $order->get_meta(self::META_STAT);
-            
+            $awb = self::get_awb_number($order);
+            $status = self::get_awb_status($order);
+
             HGEZLPFCR_Logger::log('Order meta after AWB generation', ['order_id' => $order_id, 'awb' => $awb, 'status' => $status]);
             
             if ($awb) {
@@ -2300,7 +2389,8 @@ class HGEZLPFCR_Admin_Order {
             wp_send_json_error('Comandă invalidă.');
         }
 
-        $awb_before_sync = $order->get_meta(self::META_AWB);
+        // Use helper functions for legacy meta key compatibility
+        $awb_before_sync = self::get_awb_number($order);
         if (!$awb_before_sync) {
             HGEZLPFCR_Logger::error('No AWB found to sync', ['order_id' => $order_id]);
             wp_send_json_error('Nu există AWB pentru această comandă.');
@@ -2320,7 +2410,7 @@ class HGEZLPFCR_Admin_Order {
         $order->save();
 
         // Pas 1: User solicită verificarea prin AJAX (apare cu numele real al user-ului)
-        $generation_date = $order->get_meta(self::META_AWB_DATE) ?: gmdate('Y-m-d');
+        $generation_date = self::get_awb_date($order) ?: gmdate('Y-m-d');
         $generation_date = self::adjust_date_for_fancourier($generation_date);
         self::log_awb_action($order_id, 'Plugin-ul: HgE Fan Courier a preluat cererea', 'S-a cerut verificare AWB: ' . $awb_before_sync . ' (Data FanCourier: ' . $generation_date . ')');
 
@@ -2331,10 +2421,10 @@ class HGEZLPFCR_Admin_Order {
             // Call existing sync function
             self::sync_status_for_order($order_id, false); // No redirect for AJAX
             
-            // Refresh order data to get updated status
+            // Refresh order data to get updated status using helper functions
             $order = wc_get_order($order_id);
-            $awb_after_sync = $order->get_meta(self::META_AWB);
-            $status = $order->get_meta(self::META_STAT);
+            $awb_after_sync = self::get_awb_number($order);
+            $status = self::get_awb_status($order);
             
             if ($awb_after_sync) {
                 // AWB still exists - sync was successful
@@ -2369,9 +2459,10 @@ class HGEZLPFCR_Admin_Order {
     private static function get_awb_actions_html($order_id) {
         $order = wc_get_order($order_id);
         if (!$order) return '';
-        
-        $awb = $order->get_meta(self::META_AWB);
-        $status = $order->get_meta(self::META_STAT);
+
+        // Use helper functions for legacy meta key compatibility
+        $awb = self::get_awb_number($order);
+        $status = self::get_awb_status($order);
         $order_status = $order->get_status();
         $allowed_statuses = ['processing', 'comanda-noua', 'completed', 'plata-confirmata', 'emite-factura-avans'];
         $can_generate = in_array($order_status, $allowed_statuses);
@@ -2572,7 +2663,7 @@ class HGEZLPFCR_Admin_Order {
         ]);
         
         // Cache the result for performance
-        $cache_key = 'fc_awb_exists_' . $order->get_id();
+        $cache_key = self::TRANSIENT_CACHE_PREFIX . 'exists_' . $order->get_id();
         $cache_duration = 30 * MINUTE_IN_SECONDS; // 30 minutes cache
         
         // Don't restore if API error or AWB doesn't exist
@@ -2678,7 +2769,7 @@ class HGEZLPFCR_Admin_Order {
     /** Fast cached AWB restoration - no API calls */
     protected static function restore_awb_from_history_cached(WC_Order $order): ?string {
         // Check cache first
-        $cache_key = 'fc_awb_exists_' . $order->get_id();
+        $cache_key = self::TRANSIENT_CACHE_PREFIX . 'exists_' . $order->get_id();
         $cached_result = get_transient($cache_key);
         
         if ($cached_result !== false) {
