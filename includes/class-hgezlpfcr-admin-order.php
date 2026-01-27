@@ -776,6 +776,12 @@ class HGEZLPFCR_Admin_Order {
 
     /** AWB History logging */
     protected static function log_awb_action($order_id, $action, $details = '', $custom_user = '') {
+        // Clear WooCommerce order cache to ensure fresh read
+        // This is important when called immediately after $order->save()
+        // @since 1.0.6 Added cache clearing for HPOS compatibility
+        wp_cache_delete($order_id, 'orders');
+        wp_cache_delete('order-items-' . $order_id, 'orders');
+
         $order = wc_get_order($order_id);
         if (!$order) return;
 
@@ -799,12 +805,10 @@ class HGEZLPFCR_Admin_Order {
             'details' => $details,
             'ip' => isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : 'Unknown'
         ];
-        
-        $history = $order->get_meta(self::META_HISTORY);
-        if (!is_array($history)) {
-            $history = [];
-        }
-        
+
+        // Use helper function to get existing history (checks both new and legacy meta keys)
+        $history = self::get_awb_history($order);
+
         $history[] = $history_entry;
         $order->update_meta_data(self::META_HISTORY, $history);
         $order->save();
