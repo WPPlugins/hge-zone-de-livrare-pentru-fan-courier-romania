@@ -20,8 +20,12 @@ class HGEZLPFCR_Healthcheck {
         // Also try with a different hook to ensure it works
         add_action('woocommerce_admin_menu', [__CLASS__, 'menu']);
 
-        // Debug: log that healthcheck is initialized
-        HGEZLPFCR_Logger::log('FC_Healthcheck initialized');
+        // Log that healthcheck is initialized. Demoted from log() to debug()
+        // since 1.0.13 (FcRapid1923-48q): WP Heartbeat + admin-page background
+        // AJAX caused this to fire ~10×/sec on some sites, drowning the Info
+        // channel. The entry stays available when debug mode is enabled in
+        // the plugin settings.
+        HGEZLPFCR_Logger::debug('FC_Healthcheck initialized');
     }
 
     public static function menu() {
@@ -69,12 +73,23 @@ class HGEZLPFCR_Healthcheck {
         echo '<p>';
         submit_button('Ping API', 'secondary', 'hc_action_ping', false);
         submit_button('Test API credentials', 'secondary', 'hc_action_creds', false);
+        submit_button('Show FAN Courier services', 'secondary', 'hc_action_services', false);
                  submit_button('Force AWB synchronization', 'secondary', 'hc_action_force_sync', false);
          submit_button('Check deleted AWBs', 'secondary', 'hc_action_check_deleted_awbs', false);
          submit_button('Delete non-existent AWBs from FanCourier', 'delete', 'hc_action_force_delete_all', false);
          submit_button('Clear expired locks', 'secondary', 'hc_action_clear_locks', false);
          submit_button('Reset AWB deletion markers (for testing)', 'secondary', 'hc_action_reset_deletion_markers', false);
         echo '</p></form>';
+
+        // Services on the FAN Courier account (since 1.0.13) — shown after "Show FAN Courier services".
+        $services = get_transient('hgezlpfcr_hc_services');
+        if (is_array($services)) {
+            echo '<h2>FAN Courier services on this account</h2><table class="widefat striped"><thead><tr><th>ID</th><th>Name (as used by the API)</th><th>Description</th></tr></thead><tbody>';
+            foreach ($services as $srv) {
+                echo '<tr><td>' . esc_html((string) $srv['id']) . '</td><td><code>' . esc_html($srv['name']) . '</code></td><td>' . esc_html($srv['description']) . '</td></tr>';
+            }
+            echo '</tbody></table>';
+        }
 
         // Environment
         echo '<h2>Execution Environment</h2><table class="widefat striped"><tbody>';
@@ -157,6 +172,16 @@ class HGEZLPFCR_Healthcheck {
             $res = $api->ping();
             if (is_wp_error($res)) { $msg = 'Ping failed: '.$res->get_error_message(); $type='error'; }
             else { $msg = 'Ping OK.'; }
+        } elseif (isset($_POST['hc_action_services'])) {
+            // Read-only: GET /reports/services with the configured account (since 1.0.13).
+            $api = new HGEZLPFCR_API_Client();
+            $res = $api->get_services();
+            if (is_wp_error($res)) {
+                $msg = 'Could not read the FAN Courier services: ' . $res->get_error_message(); $type = 'error';
+            } else {
+                set_transient('hgezlpfcr_hc_services', $res, 10 * MINUTE_IN_SECONDS);
+                $msg = count($res) . ' FAN Courier services read from the account (list below).';
+            }
         } elseif (isset($_POST['hc_action_creds'])) {
             $ok = self::validate_credentials();
             if (is_wp_error($ok)) { $msg = 'Invalid credentials: '.$ok->get_error_message(); $type='error'; }
@@ -690,9 +715,14 @@ class HGEZLPFCR_Healthcheck {
     }
 
     protected static function validate_credentials() {
+        // Since 1.0.13: test the username/password used for AWBs, tariffs and
+        // tracking (api.fancourier.ro/login), not the domain-based eCommerce auth.
         $api = new HGEZLPFCR_API_Client();
-        $res = $api->ping(); // Ideally a very cheap endpoint; if none exists, you can make a trivial protected call
-        return $res instanceof WP_Error ? $res : true;
+        $res = $api->verify_old_api_credentials();
+        if (true === ($res['valid'] ?? null)) {
+            return true;
+        }
+        return new WP_Error('hgezlpfcr_credentials', (string) ($res['error'] ?? 'Could not verify the credentials.'));
     }
 
     /** Detect if fc_standard method is present in any zone */
